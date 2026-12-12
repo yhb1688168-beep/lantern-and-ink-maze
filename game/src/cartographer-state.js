@@ -89,7 +89,11 @@ export class CartographerRun {
       const throughCrack = cracked && !cracked.broken && this.hasHammer
         && ((cracked.x === x && cracked.y === y && cracked.dir === dir)
           || (cracked.x === x + DIRS[dir].dx && cracked.y === y + DIRS[dir].dy && cracked.dir === opposite(dir)));
-      return throughCrack ? 'cracked' : false;
+      if (!throughCrack) return false;
+      const tx = x + DIRS[dir].dx;
+      const ty = y + DIRS[dir].dy;
+      if (this.isGateLocked(tx, ty) && this.keysHeld <= 0) return 'locked';
+      return 'cracked';
     }
     const nx = x + DIRS[dir].dx;
     const ny = y + DIRS[dir].dy;
@@ -190,11 +194,25 @@ export class CartographerRun {
     if (x === this.maze.exit.x && y === this.maze.exit.y) this.finishLevel();
   }
 
-  /** Mouse play: queue a walk along the known streets to a clicked cell. */
+  /**
+   * Mouse play: queue a walk along the known streets to a clicked cell.
+   * Only inked streets may be strolled — clicking the glowing door across
+   * unmapped dark must not solve the maze for you.
+   */
   walkTo(tx, ty) {
     if (this.phase !== PHASE_PLAY || this.paused) return false;
+    if (!this.explored.has(cellKey(tx, ty))) {
+      this.say('That street is not on your map yet. Walk it first, then stroll it.');
+      return false;
+    }
     const blocked = new Set();
     if (this.keysHeld <= 0) for (const gate of this.maze.gates) blocked.add(gate);
+    for (let y = 0; y < this.maze.rows; y += 1) {
+      for (let x = 0; x < this.maze.cols; x += 1) {
+        if (!this.explored.has(cellKey(x, y))) blocked.add(cellKey(x, y));
+      }
+    }
+    blocked.delete(cellKey(this.player.x, this.player.y));
     const route = findRoute(this.maze, this.player, { x: tx, y: ty }, blocked);
     if (!route || route.length < 2) {
       if (this.isGateLocked(tx, ty)) this.say('That gate wants a brass key first.');
@@ -206,7 +224,7 @@ export class CartographerRun {
 
   /** Chalk: mark this cell so a dead end is never paid for twice. */
   dropChalk() {
-    if (this.phase !== PHASE_PLAY) return;
+    if (this.phase !== PHASE_PLAY || this.paused) return;
     const key = cellKey(this.player.x, this.player.y);
     if (this.chalk.has(key)) { this.chalk.delete(key); return; }
     if (this.chalk.size >= RULES.chalkMarks) { this.say('Out of chalk. Rub one out with C on its cell.'); return; }
@@ -217,7 +235,7 @@ export class CartographerRun {
 
   /** Lantern flare: burn oil to ink a wide disc of the map at once. */
   burnFlare() {
-    if (this.phase !== PHASE_PLAY) return;
+    if (this.phase !== PHASE_PLAY || this.paused) return;
     if (this.flares <= 0) { this.say('No oil left. The dark keeps its secrets.'); return; }
     this.flares -= 1;
     this.inkAround(this.player.x, this.player.y, RULES.flareRadius);
@@ -230,7 +248,7 @@ export class CartographerRun {
    * few seconds — at a price in time, so memory stays worth more than bells.
    */
   ringEchoBell() {
-    if (this.phase !== PHASE_PLAY) return;
+    if (this.phase !== PHASE_PLAY || this.paused) return;
     if (this.echoCharges <= 0) { this.say('The bell is silent. Your map will have to do.'); return; }
     const blocked = new Set();
     if (this.keysHeld <= 0) for (const gate of this.maze.gates) blocked.add(gate);
@@ -280,6 +298,12 @@ export class CartographerRun {
   }
 
   restartLevel() {
+    // Redrawing a finished district un-banks its score and stars first,
+    // so the campaign ledger can never count one district twice.
+    if (this.finish && this.phase !== PHASE_PLAY) {
+      this.campaignScore -= this.finish.score;
+      this.campaignStars -= this.finish.stars;
+    }
     this.loadLevel(this.levelIndex);
   }
 

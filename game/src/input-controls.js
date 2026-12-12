@@ -27,12 +27,14 @@ export class InputControls {
       if (dir !== undefined) this.held.delete(dir);
     });
     canvas.addEventListener('pointerdown', (event) => this.onPointer(event));
+    window.addEventListener('blur', () => this.held.clear());
   }
 
   onKeyDown(event) {
     this.sound.wake();
     const run = this.run;
     const dir = KEY_DIRS[event.code];
+    if (event.repeat && dir === undefined) return; // holding SPACE is one ring, not three
     if (dir !== undefined) {
       event.preventDefault();
       this.held.add(dir);
@@ -86,6 +88,9 @@ export class InputControls {
   update() {
     if (this.run.glide || this.held.size === 0) return;
     const dir = [...this.held].pop();
-    this.run.tryStep(dir);
+    // A held key against stone stays quiet; the first press already bumped.
+    if (this.run.canStep(dir) === true || this.run.canStep(dir) === 'cracked') {
+      this.run.tryStep(dir);
+    }
   }
 }

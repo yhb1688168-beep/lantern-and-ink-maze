@@ -117,13 +117,16 @@ function braidLoops(maze, share, rand) {
     }
   }
   const knock = Math.floor(inner.length * share);
+  const knocked = [];
   for (let i = 0; i < knock && inner.length > 0; i += 1) {
     const pick = inner.splice(Math.floor(rand() * inner.length), 1)[0];
     const nx = pick.x + DIRS[pick.dir].dx;
     const ny = pick.y + DIRS[pick.dir].dy;
     cells[pick.y][pick.x].walls[pick.dir] = false;
     cells[ny][nx].walls[opposite(pick.dir)] = false;
+    knocked.push(pick);
   }
+  return knocked;
 }
 
 function deadEnds(maze, taken) {
@@ -147,6 +150,54 @@ function shuffled(list, rand) {
 }
 
 /**
+ * A gate must actually bar the road: braided loops would otherwise let the
+ * cartographer stroll around it and the brass key would be decoration.
+ * So a gate is only ever hung on a cut cell of the true route — a cell
+ * whose removal leaves no road from start to door at all — choosing the
+ * cut cell nearest the wanted share of the route.
+ */
+/** A reachable street off the true route where a brass key can hide. */
+function hasKeySpot(reach, taken, onSolution) {
+  for (const key of reach.keys()) {
+    if (!taken.has(key) && !onSolution.has(key)) return true;
+  }
+  return false;
+}
+
+function pickGateCell(maze, fraction, taken, earlierGates, onSolution) {
+  const wanted = Math.floor(maze.solution.length * fraction);
+  let best = null;
+  let bestCut = null;
+  for (let i = 2; i < maze.solution.length - 1; i += 1) {
+    const cell = maze.solution[i];
+    if (taken.has(cellKey(cell.x, cell.y))) continue;
+    if (findRoute(maze, maze.start, maze.exit, new Set([cellKey(cell.x, cell.y)]))) continue;
+    if (!bestCut || Math.abs(i - wanted) < Math.abs(bestCut.index - wanted)) bestCut = { cell, index: i };
+    // The key needs a hiding place on the start side of its gate: a street
+    // off the true route, in a region big enough to be worth searching.
+    const reach = floodDistances(maze, maze.start, new Set([...earlierGates, cellKey(cell.x, cell.y)]));
+    if (!hasKeySpot(reach, taken, onSolution)) continue;
+    if (reach.size < maze.cols * maze.rows * 0.08) continue;
+    if (!best || Math.abs(i - wanted) < Math.abs(best.index - wanted)) best = { cell, index: i };
+  }
+  if (best) return best.cell;
+  if (bestCut) return bestCut.cell;
+  return maze.solution[Math.min(maze.solution.length - 2, wanted)];
+}
+
+/** Is there a cut cell with a key hiding place before it, as pickGateCell wants? */
+function hasQualifyingGate(maze, taken, onSolution) {
+  for (let i = 2; i < maze.solution.length - 1; i += 1) {
+    const cell = maze.solution[i];
+    if (taken.has(cellKey(cell.x, cell.y))) continue;
+    if (findRoute(maze, maze.start, maze.exit, new Set([cellKey(cell.x, cell.y)]))) continue;
+    const reach = floodDistances(maze, maze.start, new Set([cellKey(cell.x, cell.y)]));
+    if (hasKeySpot(reach, taken, onSolution) && reach.size >= maze.cols * maze.rows * 0.08) return true;
+  }
+  return false;
+}
+
+/**
  * Forge one district from its recipe. The exit is the cell farthest from the
  * start; gates sit on the true route and each brass key is placed in the
  * farthest dead end reachable before its gate, so the level is always
@@ -161,7 +212,7 @@ export function forgeMaze(recipe, seed) {
     gates: new Set(), keys: [], shards: [], oils: [],
     thorns: new Set(), portals: [], cracked: null, hammer: null,
   };
-  braidLoops(maze, recipe.braid, rand);
+  const braided = braidLoops(maze, recipe.braid, rand);
 
   const dist = floodDistances(maze, maze.start);
   let farthest = maze.start;
@@ -171,28 +222,70 @@ export function forgeMaze(recipe, seed) {
   }
   maze.exit = farthest;
   maze.solution = findRoute(maze, maze.start, maze.exit) || [];
-  const onSolution = new Set(maze.solution.map((c) => cellKey(c.x, c.y)));
+  let onSolution = new Set(maze.solution.map((c) => cellKey(c.x, c.y)));
   const taken = new Set([cellKey(maze.start.x, maze.start.y), cellKey(maze.exit.x, maze.exit.y)]);
+
+  // If braiding dissolved every good gate cell, brick loop openings back
+  // up (never one the true route uses) until a gate can truly bar the road.
+  if (recipe.gates > 0) {
+    const solutionEdges = new Set();
+    const refreshSolution = () => {
+      maze.solution = findRoute(maze, maze.start, maze.exit) || maze.solution;
+      onSolution = new Set(maze.solution.map((c) => cellKey(c.x, c.y)));
+      solutionEdges.clear();
+      for (let i = 1; i < maze.solution.length; i += 1) {
+        const a = maze.solution[i - 1];
+        const b = maze.solution[i];
+        solutionEdges.add(`${cellKey(a.x, a.y)}>${cellKey(b.x, b.y)}`);
+        solutionEdges.add(`${cellKey(b.x, b.y)}>${cellKey(a.x, a.y)}`);
+      }
+    };
+    refreshSolution();
+    for (const edge of braided) {
+      if (hasQualifyingGate(maze, taken, onSolution)) break;
+      const nx = edge.x + DIRS[edge.dir].dx;
+      const ny = edge.y + DIRS[edge.dir].dy;
+      if (solutionEdges.has(`${cellKey(edge.x, edge.y)}>${cellKey(nx, ny)}`)) continue;
+      maze.cells[edge.y][edge.x].walls[edge.dir] = true;
+      maze.cells[ny][nx].walls[opposite(edge.dir)] = true;
+      refreshSolution();
+    }
+  }
 
   // Locked gates on the true route, keys in dead ends before each gate.
   const gateFractions = recipe.gates === 2 ? [0.38, 0.72] : recipe.gates === 1 ? [0.58] : [];
   const earlierGates = new Set();
   for (const fraction of gateFractions) {
-    const at = maze.solution[Math.min(maze.solution.length - 2, Math.floor(maze.solution.length * fraction))];
+    const at = pickGateCell(maze, fraction, taken, earlierGates, onSolution);
     if (!at || taken.has(cellKey(at.x, at.y))) continue;
     const blocked = new Set([...earlierGates, cellKey(at.x, at.y)]);
     const reach = floodDistances(maze, maze.start, blocked);
     const candidates = deadEnds(maze, taken)
       .filter((c) => reach.has(cellKey(c.x, c.y)) && !onSolution.has(cellKey(c.x, c.y)))
       .sort((a, b) => reach.get(cellKey(b.x, b.y)) - reach.get(cellKey(a.x, a.y)));
-    const keyCell = candidates[0] || maze.solution[Math.floor(maze.solution.length * fraction * 0.5)];
+    let keyCell = candidates[0];
+    if (!keyCell) {
+      // No dead end before the gate: hide the key in the farthest reachable
+      // street instead — always on the start side, never beyond the gate.
+      let farthest = maze.start;
+      let farthestOffRoute = null;
+      for (const [key, d] of reach) {
+        const [x, y] = key.split(',').map(Number);
+        if (taken.has(key)) continue;
+        if (d > (reach.get(cellKey(farthest.x, farthest.y)) || 0)) farthest = { x, y };
+        if (!onSolution.has(key)
+          && (!farthestOffRoute || d > reach.get(cellKey(farthestOffRoute.x, farthestOffRoute.y)))) {
+          farthestOffRoute = { x, y };
+        }
+      }
+      keyCell = farthestOffRoute || farthest;
+    }
     maze.gates.add(cellKey(at.x, at.y));
     taken.add(cellKey(at.x, at.y));
     maze.keys.push({ x: keyCell.x, y: keyCell.y, taken: false });
     taken.add(cellKey(keyCell.x, keyCell.y));
     earlierGates.add(cellKey(at.x, at.y));
   }
-
   // Moon-well portals: one early, one late, both off the true route.
   if (recipe.portals > 0) {
     const ends = shuffled(deadEnds(maze, taken).filter((c) => !onSolution.has(cellKey(c.x, c.y))), rand);
@@ -210,6 +303,7 @@ export function forgeMaze(recipe, seed) {
   if (recipe.cracked > 0) {
     const stepOf = new Map(maze.solution.map((c, i) => [cellKey(c.x, c.y), i]));
     let best = null;
+    let fallback = null;
     for (let y = 0; y < rows; y += 1) {
       for (let x = 0; x < cols; x += 1) {
         for (const dir of [1, 2]) {
@@ -219,18 +313,34 @@ export function forgeMaze(recipe, seed) {
           if (nx >= cols || ny >= rows) continue;
           const a = stepOf.get(cellKey(x, y));
           const b = stepOf.get(cellKey(nx, ny));
-          if (a === undefined || b === undefined) continue;
-          const saving = Math.abs(a - b);
-          if (saving > 14 && (!best || saving > best.saving)) best = { x, y, dir, saving };
+          if (a !== undefined && b !== undefined) {
+            const saving = Math.abs(a - b);
+            if (saving > 2 && (!best || saving > best.saving)) best = { x, y, dir, saving };
+          } else if (!fallback && (a !== undefined || b !== undefined)) {
+            // A wall off the true route still promises a district that
+            // promises a hammer: better a modest shortcut than none.
+            fallback = { x, y, dir, saving: 0 };
+          }
         }
       }
     }
-    if (best) {
-      maze.cracked = { x: best.x, y: best.y, dir: best.dir, broken: false };
+    const chosen = best || fallback;
+    if (chosen) {
+      maze.cracked = { x: chosen.x, y: chosen.y, dir: chosen.dir, broken: false };
       const ends = shuffled(deadEnds(maze, taken).filter((c) => !onSolution.has(cellKey(c.x, c.y))), rand);
-      if (ends[0]) {
-        maze.hammer = { x: ends[0].x, y: ends[0].y, taken: false };
-        taken.add(cellKey(ends[0].x, ends[0].y));
+      let hammerCell = ends[0];
+      if (!hammerCell) {
+        const spare = [];
+        for (let y = 0; y < rows; y += 1) {
+          for (let x = 0; x < cols; x += 1) {
+            if (!taken.has(cellKey(x, y)) && !onSolution.has(cellKey(x, y))) spare.push({ x, y });
+          }
+        }
+        hammerCell = shuffled(spare, rand)[0] || maze.solution[2];
+      }
+      if (hammerCell) {
+        maze.hammer = { x: hammerCell.x, y: hammerCell.y, taken: false };
+        taken.add(cellKey(hammerCell.x, hammerCell.y));
       }
     }
   }
