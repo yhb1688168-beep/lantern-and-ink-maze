@@ -1,5 +1,11 @@
 # Lantern & Ink — The Cartographer's Maze
 
+[![make.fun · best-maze-game-20261212-1200](https://make.fun/badge/best-maze-game-20261212-1200.svg)](https://make.fun/bounty/best-maze-game-20261212-1200?utm_source=github&utm_medium=readme&utm_campaign=best-maze-game-20261212-1200)
+[![rank](https://make.fun/badge/best-maze-game-20261212-1200/yhb1688168-beep/lantern-and-ink-maze/rank.svg)](https://make.fun/bounty/best-maze-game-20261212-1200/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=best-maze-game-20261212-1200)
+[![reward](https://make.fun/badge/best-maze-game-20261212-1200/yhb1688168-beep/lantern-and-ink-maze/reward.svg)](https://make.fun/bounty/best-maze-game-20261212-1200?utm_source=github&utm_medium=readme&utm_campaign=best-maze-game-20261212-1200)
+
+Entered in [Make the best maze game](https://make.fun/bounty/best-maze-game-20261212-1200) on make.fun.
+
 A complete maze game for the desktop browser, in plain static files with no
 build step and no network request. Open `game/index.html` through any static
 server (`node serve.ts`, then http://localhost:8080) and play.
